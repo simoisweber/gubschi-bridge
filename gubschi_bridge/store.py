@@ -10,14 +10,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULTS = {
-    "name": "claude-manager",  # of the container, its network and its volume
-    "environment": None,       # folder with your own Dockerfile (FROM claude-manager)
+    "name": None,              # of the container, its network, its volume and the service. None: gubschi-<folder>
+    "environment": None,       # folder with your own Dockerfile (FROM gubschi-bridge)
     "docker_args": ["--security-opt=no-new-privileges"],
     "claude_args": [],
     "timeout_minutes": 90,
+    "max_agents": 3,           # working at the same time
     "new_session_at": "04:00",  # None: only on /new
     "end_of_session_prompt": "This conversation ends now. Save what you will need later.",
-    "allow": {"telegram": True, "timer": True},  # where Claude may send to. Everything else is forbidden
+    "allow": {"telegram": True, "timer": True, "agent": True},  # where Claude may send to. Everything else is forbidden
     "telegram": None,          # {"token", "user"}
 }
 
@@ -27,9 +28,19 @@ def clean(name):
     return re.sub(r"[^\w.\- ]", "_", os.path.basename(name)).lstrip(".")[-100:] or "file"
 
 
+def root():
+    """Every gubschi has its own folder in here."""
+    return Path(os.environ.get("GUBSCHI_BRIDGE_DIR") or Path.home() / ".gubschi-bridge").absolute()
+
+
+def names():
+    """All gubschis that were set up."""
+    return sorted(p.parent.name for p in root().glob("*/config.json"))
+
+
 class Store:
-    def __init__(self, folder=None):
-        self.dir = Path(folder or os.environ.get("CLAUDE_MANAGER_DIR") or Path.home() / ".claude-manager")
+    def __init__(self, folder):
+        self.dir = Path(folder)
         self.files, self.run = self.dir / "files", self.dir / "run"
         for d in (self.dir, self.files, self.run):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -39,6 +50,7 @@ class Store:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS timers (id INTEGER PRIMARY KEY AUTOINCREMENT, due TEXT, message TEXT, since REAL);
+            CREATE TABLE IF NOT EXISTS agents (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, prompt TEXT, state TEXT, runs INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, sender TEXT, content TEXT, files TEXT,
                 created REAL, started INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, not_before REAL DEFAULT 0);""")
 
@@ -50,7 +62,7 @@ class Store:
             saved = json.loads((self.dir / "config.json").read_text())
         except FileNotFoundError:
             saved = {}
-        return {**DEFAULTS, **saved, "allow": {**DEFAULTS["allow"], **saved.get("allow", {})}}
+        return {**DEFAULTS, "name": f"gubschi-{self.dir.name}", **saved, "allow": {**DEFAULTS["allow"], **saved.get("allow", {})}}
 
     def save_config(self, config):
         new = self.dir / "config.json.new"
@@ -100,12 +112,14 @@ class Store:
             db.execute("INSERT INTO events (source, sender, content, files, created) VALUES (?, ?, ?, ?, ?)",
                        (source, sender, content, json.dumps(paths), time.time()))
 
-    def next_event(self):
+    def next_events(self):
+        """Everything that is waiting, but nothing from after a /new. That comes alone."""
         with self.tx() as db:
-            row = db.execute("SELECT * FROM events WHERE not_before <= ? ORDER BY id LIMIT 1", (time.time(),)).fetchone()
-            if row:
-                db.execute("UPDATE events SET started=1 WHERE id=?", (row["id"],))
-        return row and {**dict(row), "files": json.loads(row["files"])}
+            rows = db.execute("SELECT * FROM events WHERE not_before <= ? ORDER BY id", (time.time(),)).fetchall()
+            end = next((i for i, r in enumerate(rows) if r["source"] == "new"), len(rows)) or 1
+            for r in rows[:end]:
+                db.execute("UPDATE events SET started=1 WHERE id=?", (r["id"],))
+        return [{**dict(r), "files": json.loads(r["files"])} for r in rows[:end]]
 
     def retry_event(self, event, seconds):
         with self.tx() as db:

@@ -1,5 +1,5 @@
 # The empty shell Claude lives in. Add your own tools in another Dockerfile that starts with
-#   FROM claude-manager
+#   FROM gubschi-bridge
 # and name its folder as "environment" in the settings.
 FROM debian:stable-slim
 RUN apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates curl git socat procps \

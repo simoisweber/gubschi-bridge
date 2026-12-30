@@ -1,4 +1,4 @@
-"""Real container and real manager, with a stand-in for Telegram and Claude: python3 tests/e2e.py
+"""Real container and real bridge, with a stand-in for Telegram and Claude: python3 tests/e2e.py
 Needs Docker. Removes everything it created."""
 import json
 import os
@@ -13,8 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from claude_manager.sandbox import Sandbox  # noqa: E402
-from claude_manager.store import Store  # noqa: E402
+from gubschi_bridge.sandbox import Sandbox  # noqa: E402
+from gubschi_bridge.store import Store  # noqa: E402
 
 updates, sent, seen, bad = [], [], 0, 0
 
@@ -80,15 +80,15 @@ def call(**arguments):
     return wait("tool: ")
 
 
-name = f"claude-manager-test-{os.getpid()}"
-ThreadingHTTPServer.handle_error = lambda *a: None  # the manager is killed while it waits
+name = f"gubschi-bridge-test-{os.getpid()}"
+ThreadingHTTPServer.handle_error = lambda *a: None  # the bridge is killed while it waits
 server = ThreadingHTTPServer(("127.0.0.1", 0), Telegram)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 tmp = tempfile.TemporaryDirectory()
-os.environ["CLAUDE_MANAGER_DIR"] = tmp.name + "/state"
+os.environ["GUBSCHI_BRIDGE_DIR"] = tmp.name + "/state"
 secret = Path(tmp.name, "secret.txt")
 secret.write_text("host secret")
-store = Store()
+store = Store(tmp.name + "/state/test")
 config = {"name": name, "environment": str(ROOT / "tests/environment"),
           "telegram": {"token": "123:abc", "user": 42, "api": f"http://127.0.0.1:{server.server_port}"}}
 store.save_config(config)
@@ -96,12 +96,12 @@ log = open(tmp.name + "/log", "w+")
 
 
 def start():
-    return subprocess.Popen([ROOT / "claude-manager", "run"], stdout=log, stderr=log)
+    return subprocess.Popen([ROOT / "gubschi", "run", "test"], stdout=log, stderr=log)
 
 
 try:
     Sandbox(store).build()
-    manager = start()
+    bridge = start()
     say("hello")
     check("[fresh] telegram: hello" in wait("hello"), "an answer arrives")
     say("again")
@@ -113,8 +113,8 @@ try:
     check("file content" in run("cat ~/inbox/*/*sheet.pdf"), "Claude can read the file")
 
     check("exit 0" not in run(f"cat {secret}") and "host secret" not in str(sent), "files of the computer are out of reach")
-    check("123:abc" not in run("env; cat /run/claude-manager/* ; ls -R /run/claude-manager"), "the bot token is out of reach")
-    check("exit 0" not in run("rm -f /run/claude-manager/socket"), "Claude cannot remove the connection")
+    check("123:abc" not in run("env; cat /run/gubschi-bridge/* ; ls -R /run/gubschi-bridge"), "the bot token is out of reach")
+    check("exit 0" not in run("rm -f /run/gubschi-bridge/socket"), "Claude cannot remove the connection")
     check("exit 0" not in run(f"curl -s -m 3 http://$(ip route 2>/dev/null | cut -d' ' -f3 | head -1):{server.server_port}/ || curl -s -m 3 http://127.0.0.1:{server.server_port}/"),
           "programs that listen only on the computer itself are out of reach")
 
@@ -122,9 +122,9 @@ try:
     call(to="telegram", text="the caption", files=["x.txt"])
     check(any("data" in s and "x.txt" in s for s in sent), "Claude can send files")
     check("No such file" in call(to="telegram", files=["link"]) and "host secret" not in str(sent), "a link does not lead out of the container")
-    subprocess.run([ROOT / "claude-manager", "deny", "timer"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ROOT / "gubschi", "deny", "timer"], check=True, stdout=subprocess.DEVNULL)
     check("PermissionError" in call(to="timer", text="x", when="06:30"), "deny works while running")
-    subprocess.run([ROOT / "claude-manager", "allow", "timer"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ROOT / "gubschi", "allow", "timer"], check=True, stdout=subprocess.DEVNULL)
     check("timer 1 set" in call(to="timer", text='CALL {"to": "telegram", "text": "time for tea"}',
                                 when=f"{datetime.now() + timedelta(minutes=1):%Y-%m-%d %H:%M}"), "Claude can set a timer")
 
@@ -146,29 +146,47 @@ try:
     say("RUN sleep 302")
     check(wait("stopped after"), "a run that takes too long is stopped")
     store.save_config({**store.config, "timeout_minutes": 90})
+
+    call(to="agent", text="RUN sleep 3; echo result")
+    say("quick question")
+    check(wait("quick question", 2), "Claude answers while a helper works")
+    check("agent 1 says exit 0: result" in wait("agent 1 says"), "the result comes back to Claude, who passes it on")
+    call(to="agent", text="more", agent=1)
+    check("[resumed] task: more" in wait("agent 1 says"), "a helper can be continued")
+    call(to="agent", text="RUN sleep 303")
+    time.sleep(1)
+    say("/stop")
+    check("Stopped by your owner" in wait("agent 2 says"), "/stop also stops helpers")
+    check("sleep 303" not in run("ps ax | grep -v grep; true"), "their commands are gone as well")
+    call(to="agent", text="RUN sleep 304")
+    time.sleep(1)
     say("/new")
     say("fresh start")
     check("[fresh]" in wait("fresh start"), "/new starts a new conversation")
 
     say("RUN sleep 4; echo survived")
     time.sleep(2)
-    manager.kill()
-    manager.wait()
+    bridge.kill()
+    bridge.wait()
     say("while it was off")
-    manager = start()
-    check(wait("survived"), "a message is not lost if the manager is killed")
-    check(wait("while it was off"), "messages sent in the meantime arrive")
+    bridge = start()
+    check("Interrupted" in wait("agent 3 says", 30), "Claude hears about helpers that were interrupted")
+    for text, what in (("survived", "a message is not lost if the bridge is killed"), ("while it was off", "messages sent in the meantime arrive")):
+        end = time.time() + 20  # in any order, or together with the one above
+        while text not in str(sent) and time.time() < end:
+            time.sleep(0.05)
+        check(text in str(sent), what)
     check(wait("time for tea", 75), "the timer wakes Claude, and Claude writes to the owner")
 
-    manager.terminate()
-    manager.wait()
+    bridge.terminate()
+    bridge.wait()
     Sandbox(store).build()
-    manager = start()
+    bridge = start()
     check("data" in run("cat ~/x.txt"), "the home folder survives a rebuild")
     log.seek(0)
     check("123:abc" not in log.read(), "the bot token is not in the log")
 finally:
-    manager.terminate()
+    bridge.terminate()
     if bad:
         log.seek(0)
         print(log.read()[-6000:], sent[-5:])

@@ -5,12 +5,13 @@
         about = "what sending does"         # for Claude
 
         def active(self): ...               # is it set up? Its settings are store.config["example"]
-        def loop(self): ...                 # wait for messages and pass each one on with self.manager.submit(...)
+        def loop(self): ...                 # wait for messages and pass each one on with self.bridge.submit(...)
         def send(self, text, files): ...    # files: pairs of name and bytes
 
-Then allow it with `claude-manager allow example`.
+Then allow it with `./gubschi allow example NAME`.
 """
+from .agent import Agent
 from .telegram import Telegram
 from .timer import Timer
 
-CHANNELS = [Telegram, Timer]
+CHANNELS = [Telegram, Timer, Agent]

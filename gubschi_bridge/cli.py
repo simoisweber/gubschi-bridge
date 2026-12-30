@@ -1,5 +1,6 @@
 import argparse
 import getpass
+import re
 import secrets
 import subprocess
 import sys
@@ -8,11 +9,32 @@ from pathlib import Path
 
 from .channels import CHANNELS
 from .channels.telegram import Api, TelegramError
-from .manager import Manager
+from .bridge import Bridge
 from .sandbox import Sandbox, SandboxError
-from .store import Store
+from .store import Store, names, root
 
-PROGRAM = Path(__file__).resolve().parent.parent / "claude-manager"
+PROGRAM = Path(__file__).resolve().parent.parent / "gubschi"
+
+
+def find(name, new=False):
+    """The gubschi with this name. Without a name: the only one there is."""
+    have = names()
+    if new:
+        if have:
+            print("You already have: " + ", ".join(have))
+        while not name or not re.fullmatch("[a-z0-9][a-z0-9-]{0,29}", name):
+            if name:
+                print("Please use only a-z, 0-9 and -, at most 30 characters.")
+            name = input("Name your gubschi: ").strip().lower()
+        if name in have:
+            print(f"{name} exists already and is set up again. Its files and settings stay.")
+    elif not have:
+        sys.exit("There is no gubschi yet. Start with: ./gubschi setup")
+    elif not name and len(have) > 1:
+        sys.exit("Which one? Add the name to the command: " + ", ".join(have))
+    elif name and name not in have:
+        sys.exit(f"There is no gubschi called {name}. You have: " + ", ".join(have))
+    return Store(root() / (name or have[0]))
 
 
 def unit(store):
@@ -40,23 +62,27 @@ def pair(api):
 
 def cmd_setup(store, o):
     config = store.config
-    systemctl("stop", unit(store), check=False)  # only one program can read from a Telegram bot
+    path = Path.home() / ".config/systemd/user" / unit(store)
+    if path.exists():
+        systemctl("stop", unit(store), check=False)  # only one program can read from a Telegram bot
     if not config["telegram"] or input("Connect another Telegram bot? (y/n) ").lower().startswith("y"):
         print("In Telegram, write to @BotFather, send /newbot and copy the token.")
         token = getpass.getpass("Bot token (not shown): ").strip()
+        for other in names():
+            if other != store.dir.name and (Store(root() / other).config["telegram"] or {}).get("token") == token:
+                sys.exit(f"{other} already uses this bot. Every gubschi needs its own.")
         config["telegram"] = {"token": token, "user": pair(Api(token))}
     store.save_config(config)
     sandbox = Sandbox(store)
     sandbox.build()
     sandbox.start()
     cmd_login(store, o)
-    path = Path.home() / ".config/systemd/user" / unit(store)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"""[Unit]
-Description=Claude Manager
+Description=Gubschi Bridge: {store.dir.name}
 [Service]
-Environment="CLAUDE_MANAGER_DIR={store.dir}"
-ExecStart="{PROGRAM}" run
+Environment="GUBSCHI_BRIDGE_DIR={root()}"
+ExecStart="{PROGRAM}" run {store.dir.name}
 Restart=always
 RestartSec=15
 [Install]
@@ -64,11 +90,11 @@ WantedBy=default.target
 """)
     systemctl("daemon-reload")
     systemctl("enable", "--now", unit(store))
-    print("\nDone. Write to your bot.")
+    print(f"\nDone. Write to your bot. {store.dir.name} runs as the service {unit(store)}")
 
 
 def cmd_run(store, o):
-    Manager(store).run()
+    Bridge(store).run()
 
 
 def cmd_build(store, o):
@@ -98,20 +124,23 @@ def cmd_allow(store, o):
 
 def cmd_status(store, o):
     config = store.config
+    print(f"{store.dir.name}: ", end="", flush=True)
     systemctl("is-active", unit(store), check=False)
     print("Claude may send to: " + (", ".join(k for k, v in config["allow"].items() if v) or "nothing"))
     print(f"waiting messages: {store.waiting()}")
     for t in store.db.execute("SELECT * FROM timers ORDER BY id"):
         print(f"timer {t['id']}: {t['due']}: {t['message'].splitlines()[0]}")
+    for a in store.db.execute("SELECT * FROM agents WHERE state != 'finished' ORDER BY id"):
+        print(f"agent {a['id']}: {a['state']}: {a['prompt'].splitlines()[0]}")
 
 
 def main():
-    p = argparse.ArgumentParser(prog="claude-manager", description="Passes messages to an isolated Claude, and Claude's wishes back.")
+    p = argparse.ArgumentParser(prog="gubschi", description="Passes messages to an isolated Claude, and Claude's wishes back.")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     for name, fn, text in (
             ("setup", cmd_setup, "connect Telegram, build the container, log in and start"),
             ("run", cmd_run, "run in this terminal"),
-            ("status", cmd_status, "show permissions, waiting messages and timers"),
+            ("status", cmd_status, "show permissions, waiting messages, timers and agents"),
             ("allow", cmd_allow, "allow Claude to send to a channel"),
             ("deny", cmd_allow, "forbid it"),
             ("build", cmd_build, "build the container again, after a change or to update Claude"),
@@ -121,9 +150,15 @@ def main():
         s.set_defaults(fn=fn)
         if fn is cmd_allow:
             s.add_argument("channel", choices=[c.name for c in CHANNELS])
+        s.add_argument("name", nargs="?", type=str.lower, help="which gubschi. Not needed if you have only one")
     o = p.parse_args()
     try:
-        o.fn(Store(), o)
+        if o.fn is cmd_status and not o.name and len(names()) > 1:
+            for i, name in enumerate(names()):
+                print(end="\n" if i else "")
+                cmd_status(find(name), o)
+        else:
+            o.fn(find(o.name, new=o.fn is cmd_setup), o)
     except (SandboxError, TelegramError, subprocess.CalledProcessError) as e:
         sys.exit(f"Error: {e}")
     except (KeyboardInterrupt, EOFError):

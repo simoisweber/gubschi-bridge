@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+from gubschi_bridge.cli import main
+
+main()

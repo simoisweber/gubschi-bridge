@@ -84,15 +84,15 @@ class Telegram(Channel):
         if text in ("/start", "/help", "/stop"):
             done()
             if text == "/stop":
-                waiting = self.store.waiting() - bool(self.manager.current)
-                stopped = self.manager.stop()
+                waiting = self.store.waiting() - len(self.bridge.current)
+                stopped = self.bridge.stop()
                 self.send(("Stopped." if stopped else "Nothing is running.") + (f" Still waiting: {waiting}" if waiting > 0 else ""))
             else:
                 self.send(HELP)
             return
         if text == "/new":
             with self.store.tx():
-                self.manager.submit("new", "")
+                self.bridge.submit("new", "")
                 done()
             return
         files = []
@@ -108,7 +108,7 @@ class Telegram(Channel):
         if quoted := msg.get("reply_to_message", {}):
             text = f"[in reply to: {quoted.get('text') or quoted.get('caption') or 'a file'}]\n{text}"
         with self.store.tx():
-            self.manager.submit(self.name, text or ("" if files else "[a message without text or file]"), "owner", files)
+            self.bridge.submit(self.name, text or ("" if files else "[a message without text or file]"), "owner", files)
             done()
 
     def send(self, text, files=()):

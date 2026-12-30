@@ -40,7 +40,7 @@ class Timer(Channel):
         with self.store.tx() as db:
             for t in db.execute("SELECT * FROM timers ORDER BY id").fetchall():
                 if due(t["due"], datetime.fromtimestamp(t["since"]), now):
-                    self.manager.submit(self.name, t["message"], f"timer {t['id']} ({t['due']})")
+                    self.bridge.submit(self.name, t["message"], f"timer {t['id']} ({t['due']})")
                     if once(t["due"]):
                         db.execute("DELETE FROM timers WHERE id=?", (t["id"],))
                     else:
@@ -49,7 +49,7 @@ class Timer(Channel):
             if at and (since is None or due(at, datetime.fromtimestamp(since), now)):
                 self.store.set("new_session_since", now.timestamp())
                 if since is not None:
-                    self.manager.submit("new", "")
+                    self.bridge.submit("new", "")
 
     def send(self, text, files, when=""):
         if files:
