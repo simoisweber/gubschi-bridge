@@ -27,5 +27,5 @@ def act(message):
 
 
 # The main Claude gets a list of messages, a helper gets plain text
-messages = json.loads(prompt) if "--mcp-config" in args else [{"source": "task", "content": prompt}]
+messages = json.loads(prompt) if '"bridge"' in args[args.index("--mcp-config") + 1] else [{"source": "task", "content": prompt}]
 print(json.dumps({"is_error": False, "result": "\n".join(map(act, messages)), "session_id": session or "s1"}))

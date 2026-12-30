@@ -53,6 +53,7 @@ class Sandbox:
             if folder:
                 subprocess.run(["docker", "build", "-t", tag, "--build-arg", f"UID={os.getuid()}",
                                 os.path.expanduser(folder)], check=True)
+        docker("stop", self.name, check=False)  # the browser saves its logins
         docker("rm", "-f", self.name, check=False)
 
     def start(self):
@@ -74,9 +75,10 @@ class Sandbox:
     def run(self, name, prompt, args, minutes, stopped, tools=False):
         """Run Claude once and return its result. name: of this run, stopped: asked regularly, tools: give it the bridge's tools."""
         self.start()
+        servers = {"browser": {"command": "playwright-mcp", "args": ["--cdp-endpoint", "http://127.0.0.1:9222", "--output-dir", "/tmp/browser"]}}
         if tools:
-            server = {"command": "socat", "args": ["STDIO", f"UNIX-CONNECT:{SOCKET_DIR}/socket"]}
-            args = ["--mcp-config", json.dumps({"mcpServers": {"bridge": server}}), *args]
+            servers["bridge"] = {"command": "socat", "args": ["STDIO", f"UNIX-CONNECT:{SOCKET_DIR}/socket"]}
+        args = ["--mcp-config", json.dumps({"mcpServers": servers}), *args]
         proc = subprocess.Popen(self.command(name, args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         end, send = time.monotonic() + minutes * 60, prompt
         while True:

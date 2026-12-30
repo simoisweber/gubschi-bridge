@@ -1,7 +1,9 @@
 import argparse
 import getpass
+import os
 import re
 import secrets
+import socketserver
 import subprocess
 import sys
 import time
@@ -10,7 +12,7 @@ from pathlib import Path
 from .channels import CHANNELS
 from .channels.telegram import Api, TelegramError
 from .bridge import Bridge
-from .sandbox import Sandbox, SandboxError
+from .sandbox import Sandbox, SandboxError, docker
 from .store import Store, names, root
 
 PROGRAM = Path(__file__).resolve().parent.parent / "gubschi"
@@ -115,6 +117,40 @@ def cmd_shell(store, o):
     subprocess.run(["docker", "exec", "-it", store.config["name"], "bash"])
 
 
+class Tunnel(socketserver.ThreadingTCPServer):
+    """Connects a port of this computer with the browser's screen. Without it, nothing outside of the container can reach the screen."""
+    allow_reuse_address = daemon_threads = True
+
+    def __init__(self, port, container):
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                subprocess.run(["docker", "exec", "-i", container, "socat", "STDIO", "TCP:127.0.0.1:6080"],
+                               stdin=self.request, stdout=self.request, stderr=subprocess.DEVNULL)
+        super().__init__(("127.0.0.1", port), Handler)
+
+
+def cmd_browser(store, o):
+    sandbox = Sandbox(store)
+    sandbox.start()
+    password = docker("exec", sandbox.name, "cat", "/tmp/screen-password").stdout.decode()
+    try:
+        tunnel = Tunnel(o.port, sandbox.name)
+    except OSError as e:
+        sys.exit(f"Port {o.port} cannot be used ({e.strerror}). Choose another one, for example: --port {o.port + 1}")
+    here = os.environ.get("SSH_CONNECTION", "").split()
+    if here:
+        address = here[2] if len(here) == 4 else "THIS-COMPUTER"
+        port = f"-p {here[3]} " if len(here) == 4 and here[3] != "22" else ""
+        print(f"You are connected with SSH. Run this on the computer in front of you, and leave it open:\n\n"
+              f"    ssh {port}-N -L {o.port}:127.0.0.1:{o.port} {getpass.getuser()}@{address}\n\nThen open there:")
+    else:
+        print("Open:")
+    print(f"\n    http://127.0.0.1:{o.port}/vnc.html#autoconnect=true&resize=scale&password={password}\n\n"
+          "Whoever has this link can use the browser while this command runs. Ctrl+C ends it, the browser keeps running.", flush=True)
+    with tunnel:
+        tunnel.serve_forever()
+
+
 def cmd_allow(store, o):
     config = store.config
     config["allow"][o.channel] = o.command == "allow"
@@ -145,11 +181,14 @@ def main():
             ("deny", cmd_allow, "forbid it"),
             ("build", cmd_build, "build the container again, after a change or to update Claude"),
             ("login", cmd_login, "log Claude in"),
+            ("browser", cmd_browser, "see and use Claude's browser, for example to log in to a website"),
             ("shell", cmd_shell, "open a terminal in the container")):
         s = sub.add_parser(name, help=text, description=text)
         s.set_defaults(fn=fn)
         if fn is cmd_allow:
             s.add_argument("channel", choices=[c.name for c in CHANNELS])
+        if fn is cmd_browser:
+            s.add_argument("--port", type=int, default=6080)
         s.add_argument("name", nargs="?", type=str.lower, help="which gubschi. Not needed if you have only one")
     o = p.parse_args()
     try:
