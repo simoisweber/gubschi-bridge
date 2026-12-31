@@ -109,7 +109,8 @@ class Sandbox:
         return result
 
     def command(self, name, args):
-        return ["docker", "exec", "-i", "-w", HOME, self.name,
+        # Claude waits for its connectors (calendar, mail) before it starts. Otherwise they are often missing in the first seconds
+        return ["docker", "exec", "-i", "-e", "MCP_CONNECTION_NONBLOCKING=0", "-e", "MCP_CONNECT_TIMEOUT_MS=15000", "-w", HOME, self.name,
                 "sh", "-c", f'echo $$ > {PIDS}-{name}; "$@"; r=$?; rm -f {PIDS}-{name}; exit $r', "sh",
                 "claude", "-p", "--output-format", "json", "--dangerously-skip-permissions", *self.store.config["claude_args"], *args]
 
